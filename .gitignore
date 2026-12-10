@@ -1,0 +1,15 @@
+# Secrets & certificates
+*.pem
+*.key
+monitor.token
+.env
+
+# Database
+*.sqlite3
+*.db
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/

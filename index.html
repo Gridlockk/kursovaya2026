@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Мониторинг сети</title>
+<style>
+  body { max-width: 760px; margin: 36px auto; padding: 0 16px; font: 16px system-ui; background: #f6f8fb; color: #172337; }
+  h1 { margin-bottom: 16px; }
+  section { background: white; border: 1px solid #dce3ee; border-radius: 10px; padding: 16px; margin: 12px 0; }
+  h2 { margin: 0 0 10px; font-size: 17px; }
+  canvas { width: 100%; display: block; }
+  select { padding: 4px; max-width: 75%; }
+  a { color: #2458aa; }
+  .bad { color: #a21f26; }
+</style>
+<h1>Мониторинг сети</h1>
+<label>Агент <select id="node"></select></label>
+<p id="status" role="status">Ожидание данных…</p>
+<section>
+  <h2>SLA за 24 часа</h2>
+  <div id="sla"></div>
+</section>
+<section>
+  <h2>Нагрузка, % · <span style="color:#2458aa">CPU</span> / <span style="color:#a33478">RAM</span></h2>
+  <canvas id="load" width="720" height="150" role="img" aria-label="График CPU и RAM"></canvas>
+</section>
+<section>
+  <h2>RTT, мс</h2>
+  <canvas id="rtt" width="720" height="150" role="img" aria-label="График RTT"></canvas>
+</section>
+<p><a href="/docs">Документация REST API</a></p>
+<script>
+  const node = document.querySelector("#node");
+  const statusLine = document.querySelector("#status");
+  const slaPanel = document.querySelector("#sla");
+
+  async function get(url) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(response.status);
+    return response.json();
+  }
+
+  function draw(id, history, series, max) {
+    const canvas = document.getElementById(id);
+    const ctx = canvas.getContext("2d");
+    const {samples, offline_after: gap} = history;
+    const right = canvas.width - 8;
+    const bottom = canvas.height - 24;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = "#dce3ee";
+    ctx.fillStyle = "#42526b";
+    ctx.font = "13px system-ui";
+    for (const [y, label] of [[12, max], [bottom, 0]]) {
+      ctx.beginPath();
+      ctx.moveTo(42, y);
+      ctx.lineTo(right, y);
+      ctx.stroke();
+      ctx.fillText(label, 0, y + 4);
+    }
+    const first = samples[0]?.ts;
+    const last = samples.at(-1)?.ts;
+    const clock = ts => new Date(ts * 1000).toLocaleTimeString();
+    if (samples.length) {
+      ctx.fillText(clock(first), 42, bottom + 19);
+      if (last > first) {
+        const label = clock(last);
+        ctx.fillText(label, right - ctx.measureText(label).width, bottom + 19);
+      }
+    }
+    for (const [key, color] of series) {
+      ctx.strokeStyle = ctx.fillStyle = color;
+      ctx.lineWidth = 2;
+      let previous = null;
+      for (const sample of samples) {
+        const value = sample[key];
+        if (value === null) {
+          previous = null;
+          continue;
+        }
+        const x = 42 + (right - 42) * (sample.ts - first) / (last - first || 1);
+        const y = bottom - (bottom - 12) * value / max;
+        if (previous && sample.ts - previous.ts <= gap) {
+          ctx.beginPath();
+          ctx.moveTo(previous.x, previous.y);
+          ctx.lineTo(x, y);
+          ctx.stroke();
+        }
+        ctx.fillRect(x - 1.5, y - 1.5, 3, 3);
+        previous = {x, y, ts: sample.ts};
+      }
+    }
+  }
+
+  async function refresh() {
+    try {
+      const agents = await get("/api/nodes");
+      const selected = node.value;
+      node.replaceChildren(...agents.map(agent => new Option(agent.node, agent.node)));
+      if (agents.some(agent => agent.node === selected)) node.value = selected;
+      const agent = agents.find(item => item.node === node.value);
+      if (!agent) {
+        statusLine.textContent = "Ожидание данных от агента…";
+        return;
+      }
+      const query = new URLSearchParams({node: agent.node});
+      const [history, sla] = await Promise.all([get("/api/history?" + query), get("/api/sla?" + query)]);
+      if (node.value !== agent.node) return;
+      const time = new Date(agent.ts * 1000).toLocaleTimeString();
+      const problems = agent.problems.join(" · ") || "В норме";
+      statusLine.textContent = problems + " · Последний отчёт " + time;
+      statusLine.classList.toggle("bad", agent.problems.length > 0);
+      slaPanel.replaceChildren("Цель " + sla.target + "%");
+      const values = [["Агент", sla.agent], ["Ping", sla.ping],
+        ...Object.entries(sla.ports).map(([port, value]) => ["TCP " + port, value])];
+      for (const [label, value] of values) {
+        const line = document.createElement("div");
+        line.textContent = label + " · " + (value === null ? "ожидание данных" : value + "%");
+        line.classList.toggle("bad", value !== null && value < sla.target);
+        slaPanel.append(line);
+      }
+      draw("load", history, [["cpu", "#2458aa"], ["ram", "#a33478"]], 100);
+      const maxRtt = Math.max(1, ...history.samples.map(sample => Math.ceil(sample.rtt)));
+      draw("rtt", history, [["rtt", "#2458aa"]], maxRtt);
+    } catch {
+      statusLine.textContent = "Не удалось обновить данные";
+      statusLine.classList.add("bad");
+    }
+  }
+
+  node.addEventListener("change", refresh);
+  refresh();
+  setInterval(refresh, 5000);
+</script>
+</html>
